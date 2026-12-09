@@ -36,6 +36,24 @@ pub const Bone = struct {
     /// 回転の付与(flags 0x0100): この骨の番号の回転を inherit_w 倍して受け継ぐ(-1 なら付与なし)
     inherit: i32 = -1,
     inherit_w: f32 = 0,
+    /// IK(flags 0x0020)。足ＩＫ・つま先ＩＫ など
+    ik: ?Ik = null,
+};
+
+/// IK: target(動かしたい先の骨。足首など)を、この IK の骨の位置へ届かせるように links を回す
+pub const Ik = struct {
+    target: i32,
+    loops: u32,
+    /// 1 回に回してよい角度(ラジアン)
+    angle: f32,
+    /// target に近い骨から順(ひざ → 足)
+    links: []IkLink,
+};
+
+pub const IkLink = struct {
+    bone: i32,
+    /// 回転の範囲(ラジアン、オイラー角 X Y Z)。ひざは X だけ
+    limit: ?[2][3]f32 = null,
 };
 
 /// 剛体(物理)。mode: 0 = 骨に追従(当たり判定), 1 = 物理, 2 = 物理(骨の位置は合わせる)
@@ -277,6 +295,7 @@ pub fn parse(gpa: std.mem.Allocator, data: []const u8) Error!Model {
     const nb = try r.count(4 * 2 + 12 + 1 + 4 + 2);
     m.bone_list = try a.alloc(Bone, nb);
     for (m.bone_list) |*bn| {
+        bn.* = .{ .name = "", .pos = .{ 0, 0, 0 }, .parent = -1, .flags = 0 }; // 読まない欄(先端・付与・IK)を既定の値に
         bn.name = try text(&r, a, utf16);
         _ = try text(&r, a, utf16);
         bn.pos = try r.vec(3);
@@ -292,14 +311,20 @@ pub fn parse(gpa: std.mem.Allocator, data: []const u8) Error!Model {
         if (bn.flags & 0x0800 != 0) try r.skip(24); // ローカルの軸
         if (bn.flags & 0x2000 != 0) _ = try r.i32_(); // 外部親
         if (bn.flags & 0x0020 != 0) { // IK
-            _ = try r.sidx(bsz);
-            _ = try r.i32_();
-            _ = try r.f32_();
+            const target = try r.sidx(bsz);
+            const loops = try r.i32_();
+            const angle = try r.f32_();
             const nl = try r.count(@as(usize, bsz) + 1);
-            for (0..nl) |_| {
-                _ = try r.sidx(bsz);
-                if (try r.u8_() != 0) try r.skip(24);
+            const links = try a.alloc(IkLink, nl);
+            for (links) |*l| {
+                l.* = .{ .bone = try r.sidx(bsz) };
+                if (try r.u8_() != 0) {
+                    const lo = try r.vec(3);
+                    const hi = try r.vec(3);
+                    l.limit = .{ lo, hi };
+                }
             }
+            bn.ik = .{ .target = target, .loops = if (loops < 0) 0 else @intCast(loops), .angle = angle, .links = links };
         }
     }
 

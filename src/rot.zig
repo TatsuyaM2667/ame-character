@@ -82,3 +82,29 @@ test "rotFromTo と rotAxis" {
     const back = dir3(scaleRot(rotAxis(.{ 0, 0, 1 }, 1.0), -1), .{ 1, 0, 0 });
     try std.testing.expectApproxEqAbs(@sin(@as(f32, -1.0)), back[1], 1e-5);
 }
+
+/// オイラー角(Ry・Rx・Rz の順に掛けたもの)
+pub fn euler(x: f32, y: f32, z: f32) Mat {
+    const cx = @cos(x);
+    const sx = @sin(x);
+    const cy = @cos(y);
+    const sy = @sin(y);
+    const cz = @cos(z);
+    const sz = @sin(z);
+    // Rx·Rz の各行に Ry を掛ける(列優先 m[列 * 4 + 行])
+    return .{
+        cy * cz + sy * sx * sz,  cx * sz, -sy * cz + cy * sx * sz, 0,
+        -cy * sz + sy * sx * cz, cx * cz, sy * sz + cy * sx * cz,  0,
+        sy * cx,                 -sx,     cy * cx,                 0,
+        0,                       0,       0,                       1,
+    };
+}
+
+test "euler は X だけなら rotAxis(X) と同じ" {
+    const a = euler(0.7, 0, 0);
+    const b = rotAxis(.{ 1, 0, 0 }, 0.7);
+    for (a, b) |x, y| try std.testing.expectApproxEqAbs(y, x, 1e-6);
+    const c = euler(0, 0.4, 0);
+    const d = rotAxis(.{ 0, 1, 0 }, 0.4);
+    for (c, d) |x, y| try std.testing.expectApproxEqAbs(y, x, 1e-6);
+}

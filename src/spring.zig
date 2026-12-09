@@ -1,5 +1,5 @@
 //! 揺れ物(髪・ベール・スカート)の骨 1 本ぶんのばね。先端の点を verlet で動かし、
-//! しぐさの形(target)へ戻す力・重力・空気の抵抗・長さの拘束・当たり判定(カプセル・球)からの押し出しをかける。
+//! しぐさの形(target)へ戻す力・空気の抵抗・長さの拘束・当たり判定(カプセル・球)からの押し出しをかける。
 //! 座標はワールド(画面に置いた後)。骨の回転への直し方は rot.rotFromTo で(使う側が親の向きで戻す)
 const std = @import("std");
 const rot = @import("rot.zig");
@@ -19,15 +19,15 @@ pub const Spring = struct {
     /// ぶつかる相手のグループ(PMX の「非衝突グループ」の逆。ビットが立っているグループとぶつかる)
     mask: u16 = 0xffff,
     /// しぐさの形からずれてよい角度(ラジアン)。MMD のジョイントの角度の制限の代わり。鎖が長くても、ずれが骨ごとに積もり過ぎない
-    max_angle: f32 = 0.3,
+    max_angle: f32 = 0.15,
     tip: [3]f32 = .{ 0, 0, 0 },
     prev: [3]f32 = .{ 0, 0, 0 },
     ready: bool = false,
     t: f32 = -1,
 
-    /// 時刻 t(秒)の先端を求める。head: 根元、target: しぐさが作る先端、scale: モデルの背の高さ(重力の強さに使う)
+    /// 時刻 t(秒)の先端を求める。head: 根元、target: しぐさが作る先端。重力は足さない(モデルの形がもう垂れた形なので、動いたときの遅れだけ)
     /// 初めて・時間が戻った・0.25 秒より空いたときは、target へ置き直す(揺れが飛ばないように)
-    pub fn step(self: *Spring, head: [3]f32, target: [3]f32, t: f32, scale: f32, colliders: []const Collider) [3]f32 {
+    pub fn step(self: *Spring, head: [3]f32, target: [3]f32, t: f32, colliders: []const Collider) [3]f32 {
         const dt = t - self.t;
         self.t = t;
         if (!self.ready or dt > 0.25 or dt < 0) {
@@ -41,14 +41,12 @@ pub const Spring = struct {
         const h = dt / @as(f32, @floatFromInt(steps));
         const keep = 1 - std.math.pow(f32, 1 - 0.22, h * 60); // しぐさの形へ戻る強さ
         const drag = std.math.pow(f32, 1 - 0.25, h * 60);
-        const grav = scale * 3.0 * h * h; // 重力(見た目で決めた強さ)
         for (0..steps) |_| {
             var next: [3]f32 = undefined;
             for (0..3) |k| next[k] = self.tip[k] + (self.tip[k] - self.prev[k]) * drag + (target[k] - self.tip[k]) * keep;
-            next[1] -= grav;
             self.prev = self.tip;
             self.tip = keepLen(head, next, self.len);
-            for (colliders) |col| if ((self.mask >> @intCast(col.group & 15)) & 1 == 1 and !inside(head, col)) {
+            for (colliders) |col| if ((self.mask >> @intCast(col.group & 15)) & 1 == 1 and !inside(head, col, 0) and !inside(target, col, self.radius)) {
                 self.tip = pushOut(self.tip, col, self.radius);
             };
             self.tip = cone(head, self.tip, target, self.max_angle, self.len);
@@ -78,33 +76,34 @@ pub fn pushOut(p: [3]f32, col: Collider, r: f32) [3]f32 {
     return .{ q[0] + d[0] / dl * want, q[1] + d[1] / dl * want, q[2] + d[2] / dl * want };
 }
 
-test "ばねは重力で垂れ、長さを保ち、当たり判定の外にいる" {
+test "ばねは動きに遅れてついていき、円錐の外へは出ず、長さを保ち、当たり判定の外にいる" {
     const t = std.testing;
     var s = Spring{ .len = 1, .radius = 0.1 };
     const head = [3]f32{ 0, 0, 0 };
-    // 横へ伸びた形を target にしても、重力で下へ垂れる(戻す力より重力が勝つ強さにして)
-    const cols = [_]Collider{.{ .group = 2, .radius = 0.3, .a = .{ 0, -0.5, -1 }, .b = .{ 0, -0.5, 1 } }};
-    _ = s.step(head, .{ 1, 0, 0 }, 0, 100, &cols);
-    var tip: [3]f32 = undefined;
-    var i: usize = 1;
-    while (i <= 120) : (i += 1) tip = s.step(head, .{ 1, 0, 0 }, @as(f32, @floatFromInt(i)) / 60, 100, &cols);
-    try t.expect(tip[1] < -0.2);
+    const cols = [_]Collider{.{ .group = 2, .radius = 0.3, .a = .{ 0.5, -0.9, -1 }, .b = .{ 0.5, -0.9, 1 } }};
+    _ = s.step(head, .{ 0, -1, 0 }, 0, &cols);
+    // 形が急に横へ振れても、1 コマでは max_angle までしか遅れない
+    var tip = s.step(head, .{ 1, 0, 0 }, 1.0 / 60.0, &cols);
+    try t.expect(dot(tip, .{ 1, 0, 0 }) >= @cos(s.max_angle) - 1e-4);
+    var i: usize = 2;
+    while (i <= 120) : (i += 1) tip = s.step(head, .{ 1, 0, 0 }, @as(f32, @floatFromInt(i)) / 60, &cols);
+    try t.expectApproxEqAbs(@as(f32, 1), tip[0], 1e-3); // 止まれば形どおり
     try t.expectApproxEqAbs(@as(f32, 1), @sqrt(dot(tip, tip)), 1e-4);
-    // カプセルの芯(x = 0, y = -0.5 の線)から 0.4 以上離れている
-    const dx = tip[0];
-    const dy = tip[1] + 0.5;
-    try t.expect(@sqrt(dx * dx + dy * dy) >= 0.4 - 1e-4);
     // ぶつからないグループ(mask のビットが無い)は押し出さない
     try t.expectEqual(@as(f32, 0), pushOut(.{ 0, 0, 0 }, .{ .group = 1, .radius = 1 }, 0)[0]);
+    // 当たり判定の中の点は外へ
+    const out = pushOut(.{ 0.5, -0.8, 0 }, cols[0], 0.1);
+    try t.expectApproxEqAbs(@as(f32, -0.5), out[1], 1e-4);
 }
 
-/// 根元がもう当たり判定の中にある(スカートの根が腰の中など)。中から押し出すと向きが裏返るので、その当たり判定は見ない
-fn inside(head: [3]f32, col: Collider) bool {
+/// 点 p(太さ r)が当たり判定の中にある。根元がもう中(スカートの根が腰の中など)なら、中から押し出すと向きが裏返る。
+/// しぐさの形(target)がもう中なら、モデルがその形に作ってある(当たり判定が見た目より太い)ので押し出さない。どちらもその当たり判定は見ない
+fn inside(head: [3]f32, col: Collider, r: f32) bool {
     const ab = [3]f32{ col.b[0] - col.a[0], col.b[1] - col.a[1], col.b[2] - col.a[2] };
     const l2 = dot(ab, ab);
     const u = if (l2 > 1e-8) std.math.clamp(dot(.{ head[0] - col.a[0], head[1] - col.a[1], head[2] - col.a[2] }, ab) / l2, 0, 1) else 0;
     const d = [3]f32{ head[0] - col.a[0] - ab[0] * u, head[1] - col.a[1] - ab[1] * u, head[2] - col.a[2] - ab[2] * u };
-    return dot(d, d) < col.radius * col.radius;
+    return dot(d, d) < (col.radius + r) * (col.radius + r);
 }
 
 /// 先端を、根元から target への向きを軸にした角度 max の円錐の中へ戻し、長さを len にする
@@ -129,6 +128,6 @@ test "円錐の外へは出ない・根元が中にある当たり判定は見�
     const p = cone(.{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, -1, 0 }, 0.3, 2);
     try t.expectApproxEqAbs(@sin(@as(f32, 0.3)) * 2, p[0], 1e-5);
     try t.expectApproxEqAbs(-@cos(@as(f32, 0.3)) * 2, p[1], 1e-5);
-    try t.expect(inside(.{ 0, 0, 0 }, .{ .group = 0, .radius = 0.5 }));
-    try t.expect(!inside(.{ 1, 0, 0 }, .{ .group = 0, .radius = 0.5 }));
+    try t.expect(inside(.{ 0, 0, 0 }, .{ .group = 0, .radius = 0.5 }, 0));
+    try t.expect(!inside(.{ 1, 0, 0 }, .{ .group = 0, .radius = 0.5 }, 0));
 }
